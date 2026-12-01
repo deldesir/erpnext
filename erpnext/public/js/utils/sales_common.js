@@ -221,7 +221,7 @@ erpnext.sales_common = {
 				}
 			}
 
-			campaign() {
+			utm_campaign() {
 				this.apply_pricing_rule();
 			}
 
@@ -374,10 +374,10 @@ erpnext.sales_common = {
 			calculate_commission() {
 				if (!this.frm.fields_dict.commission_rate || this.frm.doc.docstatus === 1) return;
 
-				if (this.frm.doc.commission_rate > 100) {
-					this.frm.set_value("commission_rate", 100);
+				if (this.frm.doc.commission_rate < 0 || this.frm.doc.commission_rate > 100) {
+					this.frm.set_value("commission_rate", this.frm.doc.commission_rate < 0 ? 0 : 100);
 					frappe.throw(
-						__("{0} cannot be greater than 100", [
+						__("{0} must be between 0 and 100", [
 							frappe.meta.get_translated_label(
 								this.frm.doc.doctype,
 								"commission_rate",
@@ -598,8 +598,10 @@ erpnext.sales_common = {
 			}
 
 			coupon_code() {
-				this.frm.set_value("discount_amount", 0);
-				this.frm.set_value("additional_discount_percentage", 0);
+				return frappe.run_serially([
+					() => this.frm.set_value({ discount_amount: 0, additional_discount_percentage: 0 }),
+					() => super.coupon_code(),
+				]);
 			}
 
 			is_return() {
