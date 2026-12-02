@@ -66,6 +66,7 @@ class ChildItemUpdater:
 		self._check_permissions("write")
 		self._validate_parent_status()
 		self._validate_rows_belong_to_parent(data)
+		self._validate_item_codes_unchanged(data)
 		self._validate_changed_uoms(data)
 
 		if self.parent_doctype == "Sales Order":
@@ -247,6 +248,7 @@ class ChildItemUpdater:
 
 			if any_qty_changed or items_added_or_removed or any_conversion_factor_changed:
 				parent.update_prevdoc_status()
+				parent.warn_about_overflow()
 
 			parent.update_requested_qty()
 			parent.update_ordered_qty()
@@ -273,6 +275,8 @@ class ChildItemUpdater:
 			parent.update_reserved_qty()
 			parent.update_project(self._projects_before_update)
 			parent.update_prevdoc_status("submit", update_quotation_qty=True)
+			if any_qty_changed or items_added_or_removed or any_conversion_factor_changed:
+				parent.warn_about_overflow()
 			parent.update_delivery_status()
 
 		elif self.parent_doctype == "Supplier Quotation":
@@ -395,6 +399,17 @@ class ChildItemUpdater:
 					_("Item row {0} does not belong to {1} {2}.").format(
 						frappe.bold(d.get("docname")), _(self.parent_doctype), frappe.bold(self.parent.name)
 					)
+				)
+
+	def _validate_item_codes_unchanged(self, data: list) -> None:
+		current_rows = {row.name: row for row in self.parent.items}
+		for d in data:
+			row = current_rows.get(d.get("docname"))
+			if row and d.get("item_code") and d.get("item_code") != row.item_code:
+				frappe.throw(
+					_(
+						"Row #{0}: Cannot change the item of an existing row from {1} to {2}. Remove the row and add a new one instead."
+					).format(row.idx, frappe.bold(row.item_code), frappe.bold(d.get("item_code")))
 				)
 
 	def _validate_changed_uoms(self, data: list) -> None:
