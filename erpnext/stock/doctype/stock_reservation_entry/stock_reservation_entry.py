@@ -784,13 +784,25 @@ class StockReservationEntry(Document):
 
 	def get_sales_order_row_pending_qty(self) -> float:
 		"""Stock qty of the Sales Order row not delivered yet and not held by other entries."""
-		stock_qty, delivered_qty, conversion_factor = frappe.db.get_value(
-			"Sales Order Item", self.voucher_detail_no, ["stock_qty", "delivered_qty", "conversion_factor"]
-		)
+		if frappe.db.exists("Sales Order Item", self.voucher_detail_no):
+			stock_qty, delivered_qty, conversion_factor = frappe.db.get_value(
+				"Sales Order Item",
+				self.voucher_detail_no,
+				["stock_qty", "delivered_qty", "conversion_factor"],
+			)
+			pending_qty = flt(stock_qty) - flt(delivered_qty) * flt(conversion_factor)
+		else:
+			from erpnext.stock.doctype.packed_item.packed_item import get_delivered_qty_of_packed_items
+
+			delivered_qty = get_delivered_qty_of_packed_items([self.voucher_detail_no])
+			pending_qty = flt(frappe.db.get_value("Packed Item", self.voucher_detail_no, "qty")) - flt(
+				delivered_qty.get(self.voucher_detail_no)
+			)
+
 		reserved_qty = get_sre_reserved_qty_for_voucher_detail_no(
 			self.item_code, self.voucher_type, self.voucher_no, self.voucher_detail_no, ignore_sre=self.name
 		)
-		return flt(stock_qty) - flt(delivered_qty) * flt(conversion_factor) - reserved_qty
+		return pending_qty - reserved_qty
 
 	def get_work_order_row_used_qty(self) -> float:
 		"""Qty of the Work Order row a Subcontracting Order took over or moved to WIP without a reservation."""
@@ -1338,8 +1350,7 @@ def get_ssb_bundle_for_voucher(sre_list) -> object:
 			"Stock Reservation Entry", sre_list[0]["name"], "company"
 		)
 
-		round_to_ledger_qty(sb_entries)
-		for sb_entry in sb_entries:
+		for sb_entry in merge_batch_entries(round_to_ledger_qty(sb_entries)):
 			bundle.append("entries", sb_entry)
 
 		if frappe.flags.in_test:
@@ -1350,28 +1361,41 @@ def get_ssb_bundle_for_voucher(sre_list) -> object:
 		return bundle
 
 
-def round_to_ledger_qty(sb_entries: list[dict]) -> None:
-	"""Round the reserved total as the stock ledger posts it, on the last entry.
+def merge_batch_entries(sb_entries: list[dict]) -> list[dict]:
+	"""One entry per batch, as a bundle holds a batch once; several reservations can hold the same batch."""
+	precision = frappe.get_precision("Serial and Batch Entry", "qty")
+	merged = {}
+	for entry in sb_entries:
+		key = (entry.serial_no or None, entry.batch_no)
+		if key in merged:
+			merged[key].qty = flt(merged[key].qty + entry.qty, precision)
+		else:
+			merged[key] = entry
 
-	The other entries keep their reserved qty, so each reservation still matches what it delivers.
+	return list(merged.values())
+
+
+def round_to_ledger_qty(sb_entries: list[dict]) -> list[dict]:
+	"""Round each entry as the stock ledger posts it, keeping the rounded total, and drop the ones left at zero.
+
+	Each entry is the step between rounded running totals, so it stays within one unit of its reserved qty.
 	"""
-	qty_before_last = sum(flt(entry.qty) for entry in sb_entries[:-1])
-	total = flt(
-		qty_before_last + flt(sb_entries[-1].qty), frappe.get_precision("Serial and Batch Entry", "qty")
-	)
-	sb_entries[-1].qty = total - qty_before_last
+	precision = frappe.get_precision("Serial and Batch Entry", "qty")
+	running_qty = rounded_before = 0
+	for entry in sb_entries:
+		running_qty += flt(entry.qty)
+		rounded_qty = flt(running_qty, precision)
+		entry.qty = flt(rounded_qty - rounded_before, precision)
+		rounded_before = rounded_qty
+
+	return [entry for entry in sb_entries if entry.qty]
 
 
 def get_qty_up_to_rounding(qty: float, full_qty: float) -> float:
-	"""``full_qty`` when ``qty`` falls short of it only by rounding."""
+	"""``full_qty`` when ``qty`` falls short of it by less than one unit of its precision."""
 	precision = frappe.get_precision("Serial and Batch Entry", "qty")
-	return full_qty if flt(full_qty - qty, precision) == 0 else qty
-
-
-def get_qty_to_undeliver(delivered_qty: float, qty: float) -> float:
-	"""Undeliver ``qty`` and leave the delivered qty as the stock ledger posts it, with no rounding residue."""
-	precision = frappe.get_precision("Serial and Batch Entry", "qty")
-	return delivered_qty - flt(delivered_qty - min(delivered_qty, qty), precision)
+	# rounded to the stored decimals, so float noise does not make a full unit look smaller
+	return full_qty if flt(full_qty - qty, 9) < 10**-precision else qty
 
 
 def get_whole_sales_unit_qty(item, stock_qty: float, max_qty: float | None = None) -> float:
@@ -1789,14 +1813,26 @@ class StockReservation:
 		sre.has_batch_no = against_row.has_batch_no
 
 		if row.serial_nos:
-			for serial_no in row.serial_nos:
-				batch_no = None
-				if row.batches:
-					batch_no = frappe.db.get_value("Serial No", serial_no, "batch_no")
+			serial_batches = {}
+			if row.batches:
+				serial_batches = dict(
+					frappe.get_all(
+						"Serial No",
+						filters={"name": ("in", row.serial_nos)},
+						fields=["name", "batch_no"],
+						as_list=True,
+					)
+				)
 
+			for serial_no in row.serial_nos:
 				sre.append(
 					"sb_entries",
-					{"serial_no": serial_no, "warehouse": row.warehouse, "batch_no": batch_no, "qty": 1},
+					{
+						"serial_no": serial_no,
+						"warehouse": row.warehouse,
+						"batch_no": serial_batches.get(serial_no),
+						"qty": 1,
+					},
 				)
 
 		elif row.batches:

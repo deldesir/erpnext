@@ -72,6 +72,7 @@ from erpnext.setup.doctype.item_group.item_group import get_item_group_defaults
 from erpnext.stock.doctype.batch.batch import make_batch
 from erpnext.stock.doctype.item.item import get_item_defaults, validate_end_of_life
 from erpnext.stock.doctype.serial_no.serial_no import get_available_serial_nos
+from erpnext.stock.doctype.stock_entry.services.manufacturing import ceil_qty_if_uom_has_whole_number
 from erpnext.stock.serial_batch_identity import SerialBatchIdentity
 from erpnext.stock.utils import validate_warehouse_company
 from erpnext.utilities.transaction_base import validate_uom_is_integer
@@ -202,6 +203,12 @@ class WorkOrder(Document):
 		wip_warehouse: DF.Link | None
 	# end: auto-generated types
 
+	@property
+	def is_process_manufacturing(self) -> bool:
+		return bool(self.track_semi_finished_goods) and self.bom_no in get_process_manufacturing_boms(
+			[self.bom_no]
+		)
+
 	def onload(self):
 		from erpnext.stock.doctype.stock_entry.services.manufacturing import get_converted_fg_qty
 
@@ -220,6 +227,7 @@ class WorkOrder(Document):
 			"operation_target_qty", {d.name: get_operation_target_qty(self, d) for d in self.operations}
 		)
 		self.set_onload("upstream_process_loss", get_upstream_process_loss(self))
+		self.set_onload("is_process_manufacturing", self.is_process_manufacturing)
 		self.set_onload(
 			"enable_stock_reservation",
 			frappe.db.get_single_value("Stock Settings", "enable_stock_reservation"),
@@ -247,9 +255,15 @@ class WorkOrder(Document):
 	def uses_wip_warehouse(self):
 		return bool(not self.skip_transfer or self.from_wip_warehouse)
 
-	def get_required_qty_for_target(self, required_qty):
+	def get_required_qty_for_target(self, required_qty, stock_uom=None):
+		"""Required qty of a row for the target qty, rounded up for a whole number UOM."""
 		extra_qty = self.target_qty - flt(self.qty)
-		return flt(required_qty) + flt(required_qty) * extra_qty / flt(self.qty)
+		if not extra_qty:
+			return flt(required_qty)
+
+		return ceil_qty_if_uom_has_whole_number(
+			flt(required_qty) + flt(required_qty) * extra_qty / flt(self.qty), stock_uom
+		)
 
 	@property
 	def secondary_items(self):
@@ -645,18 +659,32 @@ class WorkOrder(Document):
 			self.wip_warehouse = frappe.get_cached_value("Company", self.company, "default_wip_warehouse")
 		if not self.fg_warehouse:
 			self.fg_warehouse = self.get_default_fg_warehouse()
+		self.set_default_source_warehouse()
 		if not self.scrap_warehouse:
 			self.scrap_warehouse = frappe.get_cached_value("Company", self.company, "default_scrap_warehouse")
 
+	def set_default_source_warehouse(self):
+		if not self.source_warehouse or self.has_bom_changed_without_source_warehouse():
+			self.source_warehouse = self.get_bom_warehouse("default_source_warehouse")
+
+	def has_bom_changed_without_source_warehouse(self):
+		previous = self.get_doc_before_save()
+		return bool(
+			previous
+			and not self.subcontracting_inward_order
+			and previous.bom_no != self.bom_no
+			and previous.source_warehouse == self.source_warehouse
+		)
+
 	def get_default_fg_warehouse(self):
 		return (
-			self.get_bom_target_warehouse()
+			self.get_bom_warehouse("default_target_warehouse")
 			or frappe.get_cached_value("Company", self.company, "default_fg_warehouse")
 			or self.get_production_item_warehouse()
 		)
 
-	def get_bom_target_warehouse(self):
-		warehouse = self.bom_no and frappe.get_cached_value("BOM", self.bom_no, "default_target_warehouse")
+	def get_bom_warehouse(self, fieldname):
+		warehouse = self.bom_no and frappe.get_cached_value("BOM", self.bom_no, fieldname)
 		if warehouse and frappe.get_cached_value("Warehouse", warehouse, "company") == self.company:
 			return warehouse
 
@@ -1511,3 +1539,20 @@ def close_work_order(work_order: str, status: str):
 	frappe.msgprint(_("Work Order has been {0}").format(status))
 	work_order.notify_update()
 	return work_order.status
+
+
+def get_process_manufacturing_boms(boms: list[str]) -> set[str]:
+	boms = [bom for bom in boms if bom]
+	if not boms:
+		return set()
+
+	bom = frappe.qb.DocType("BOM")
+	creator = frappe.qb.DocType("BOM Creator")
+	return set(
+		frappe.qb.from_(bom)
+		.inner_join(creator)
+		.on(creator.name == bom.bom_creator)
+		.select(bom.name)
+		.where(bom.name.isin(boms) & (creator.manufacturing_type == "Process"))
+		.run(pluck=True)
+	)
