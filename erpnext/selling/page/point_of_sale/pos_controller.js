@@ -17,13 +17,38 @@ erpnext.PointOfSale.Controller = class {
 	}
 
 	check_opening_entry() {
-		this.fetch_opening_entry().then((r) => {
+		this.fetch_opening_entry().then(async (r) => {
 			if (r.message.length) {
 				// assuming only one opening voucher is available for the current user
 				this.prepare_app_defaults(r.message[0]);
-			} else {
-				this.create_opening_voucher();
+			} else if (await this.get_invoice_doctype()) {
+				// the user may have left the POS while the checks above were running
+				if (frappe.get_route_str() === "point-of-sale") this.create_opening_voucher();
 			}
+		});
+	}
+
+	async get_pos_settings() {
+		if ((frappe.boot.single_types || []).includes("POS Settings")) {
+			return frappe.db.get_doc("POS Settings", undefined);
+		}
+		// POS Settings is not a Single here (POS Next ships a DocType of the same name, one
+		// record per POS profile): asking for the single document would 404 and raise the
+		// desk's "not found" dialog before any fallback ran. Read the first record instead;
+		// it carries ERPNext's fields too (invoice_type, invoice_fields, pos_search_fields).
+		const list = await frappe.db.get_list("POS Settings", { fields: ["name"], limit: 1 });
+		return list.length ? frappe.db.get_doc("POS Settings", list[0].name) : null;
+	}
+
+	async get_invoice_doctype() {
+		const pos_settings = await this.get_pos_settings();
+		const invoice_doctype = pos_settings?.invoice_type || "Sales Invoice";
+		if (frappe.model.can_create(invoice_doctype)) return invoice_doctype;
+
+		frappe.msgprint({
+			title: __("Not Permitted"),
+			message: __("You do not have permission to create {0}.", [__(invoice_doctype)]),
+			indicator: "red",
 		});
 	}
 
@@ -112,6 +137,13 @@ erpnext.PointOfSale.Controller = class {
 				dialog.hide();
 			},
 			primary_action_label: __("Submit"),
+			// the dialog stays static so it is not closed by accident, but the user can leave the POS
+			secondary_action_label: __("Go Back"),
+			secondary_action: () => {
+				dialog.hide();
+				if (frappe.get_prev_route().length) window.history.back();
+				else frappe.set_route("selling");
+			},
 		});
 		dialog.show();
 		const pos_profile_query = () => {
@@ -130,11 +162,10 @@ erpnext.PointOfSale.Controller = class {
 		this.item_stock_map = {};
 		this.settings = {};
 
-		frappe.db.get_value("Stock Settings", undefined, "allow_negative_stock").then(({ message }) => {
-			this.allow_negative_stock = flt(message.allow_negative_stock) || false;
-		});
+		this.allow_negative_stock = cint(frappe.boot.sysdefaults.allow_negative_stock);
 
-		const invoice_doctype = await frappe.db.get_single_value("POS Settings", "invoice_type");
+		const invoice_doctype = await this.get_invoice_doctype();
+		if (!invoice_doctype) return;
 
 		frappe.call({
 			method: "erpnext.selling.page.point_of_sale.point_of_sale.get_pos_profile_data",
@@ -156,19 +187,7 @@ erpnext.PointOfSale.Controller = class {
 
 	async fetch_invoice_fields() {
 		this.settings.invoice_fields = new Array();
-		let pos_settings;
-		if ((frappe.boot.single_types || []).includes("POS Settings")) {
-			pos_settings = await frappe.db.get_doc("POS Settings", undefined);
-		} else {
-			// POS Settings is not a Single here (POS Next ships a DocType of the same name, one
-			// record per POS profile): asking for the single document would 404 and raise the
-			// desk's "not found" dialog before any fallback ran. Read the first record instead;
-			// it carries ERPNext's fields too (invoice_fields, pos_search_fields).
-			const list = await frappe.db.get_list("POS Settings", { fields: ["name"], limit: 1 });
-			if (list.length) {
-				pos_settings = await frappe.db.get_doc("POS Settings", list[0].name);
-			}
-		}
+		const pos_settings = await this.get_pos_settings();
 		if (!pos_settings || !pos_settings.invoice_fields) return;
 		pos_settings.invoice_fields.forEach((field) => {
 			this.settings.invoice_fields.push({
@@ -212,7 +231,8 @@ erpnext.PointOfSale.Controller = class {
 	}
 
 	check_outdated_pos_opening_entry() {
-		if (frappe.datetime.get_day_diff(frappe.datetime.get_today(), this.pos_opening_time.slice(0, 10))) {
+		const today = frappe.datetime.system_datetime().slice(0, 10);
+		if (frappe.datetime.get_day_diff(today, this.pos_opening_time.slice(0, 10))) {
 			frappe.msgprint({
 				title: __("Outdated POS Opening Entry"),
 				message: __(
@@ -276,7 +296,6 @@ erpnext.PointOfSale.Controller = class {
 
 	toggle_recent_order() {
 		const show = this.recent_order_list.$component.is(":hidden");
-		this.page.btn_secondary.get(0).innerText = show ? __("Hide Recent Orders") : __("Recent Orders");
 		this.toggle_recent_order_list(show);
 	}
 
@@ -305,7 +324,7 @@ erpnext.PointOfSale.Controller = class {
 			return;
 		}
 
-		if (this.payment.$component.is(":visible")) {
+		if (this.frm.doc.docstatus === 1 || this.payment.$component.is(":visible")) {
 			this.load_new_invoice_on_pos();
 		}
 	}
@@ -328,7 +347,7 @@ erpnext.PointOfSale.Controller = class {
 		voucher.user = frappe.session.user;
 		voucher.company = this.frm.doc.company;
 		voucher.pos_opening_entry = this.pos_opening;
-		voucher.period_end_date = frappe.datetime.now_datetime();
+		voucher.period_end_date = frappe.datetime.system_datetime();
 		voucher.posting_date = frappe.datetime.now_date();
 		voucher.posting_time = frappe.datetime.now_time();
 		frappe.set_route("Form", "POS Closing Entry", voucher.name);
@@ -468,7 +487,10 @@ erpnext.PointOfSale.Controller = class {
 				submit_invoice: () => {
 					this.frm.savesubmit().then((r) => {
 						this.toggle_components(false);
-						this.toggle_submitted_invoice_summary(true);
+						this.toggle_submitted_invoice_summary();
+						if (this.settings.print_receipt_on_order_complete) {
+							this.order_summary.print_receipt();
+						}
 						frappe.show_alert({
 							indicator: "green",
 							message: __("POS invoice {0} created successfully", [r.doc.name]),
@@ -497,7 +519,6 @@ erpnext.PointOfSale.Controller = class {
 	init_order_summary() {
 		this.order_summary = new erpnext.PointOfSale.PastOrderSummary({
 			wrapper: this.$components_wrapper,
-			settings: this.settings,
 			events: {
 				get_frm: () => this.frm,
 
@@ -552,12 +573,17 @@ erpnext.PointOfSale.Controller = class {
 	}
 
 	toggle_recent_order_list(show) {
-		this.frm.doc.docstatus === 1
-			? this.toggle_submitted_invoice_summary(!show)
-			: this.toggle_components(!show);
+		this.page.btn_secondary.get(0).innerText = show ? __("Hide Recent Orders") : __("Recent Orders");
+
+		// the recent order list shares the order summary with the submitted invoice
+		if (this.frm.doc.docstatus === 1) {
+			show ? this.order_summary.toggle_component(true) : this.toggle_submitted_invoice_summary();
+		} else {
+			this.toggle_components(!show);
+			this.order_summary.toggle_component(show);
+		}
 
 		this.recent_order_list.toggle_component(show);
-		if (this.frm.doc.docstatus === 0) this.order_summary.toggle_component(show);
 	}
 
 	toggle_components(show) {
@@ -571,8 +597,8 @@ erpnext.PointOfSale.Controller = class {
 		!show ? this.item_details.toggle_component(false) || this.payment.toggle_component(false) : "";
 	}
 
-	toggle_submitted_invoice_summary(show) {
-		this.order_summary.toggle_component(show);
+	toggle_submitted_invoice_summary() {
+		this.order_summary.toggle_component(true);
 		this.order_summary.load_summary_of(this.frm.doc, true);
 	}
 

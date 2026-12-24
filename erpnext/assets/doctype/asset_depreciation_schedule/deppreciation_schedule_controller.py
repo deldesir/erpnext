@@ -53,10 +53,7 @@ class DepreciationScheduleController(StraightLineMethod, WDVMethod):
 			if self.skip_row:
 				continue
 
-			self.has_fiscal_year_changed(row_idx)
-			if self.fiscal_year_changed:
-				self.yearly_opening_wdv = self.pending_depreciation_amount
-
+			self.set_yearly_opening_wdv(row_idx)
 			self.get_prev_depreciation_amount(row_idx)
 
 			self.schedule_date = self.get_next_schedule_date(row_idx)
@@ -148,7 +145,7 @@ class DepreciationScheduleController(StraightLineMethod, WDVMethod):
 		self.depreciation_amount = 0
 		self.prev_per_day_depr = True
 		self.prev_depreciation_amount = 0
-		self.current_fiscal_year_end_date = None
+		self.current_fiscal_year_start_date = None
 		self.yearly_opening_wdv = self.pending_depreciation_amount
 		self.get_number_of_pending_months()
 		self.get_final_number_of_depreciations()
@@ -200,13 +197,14 @@ class DepreciationScheduleController(StraightLineMethod, WDVMethod):
 		# otherwise, if opening_number_of_booked_depreciations = 2, available_for_use_date = 01/01/2020 and frequency_of_depreciation = 12
 		# from_date = 01/01/2022
 		if self.fb_row.depreciation_method in ("Straight Line", "Manual"):
-			prev_depreciation_start_date = get_last_day(
-				add_months(
-					self.fb_row.depreciation_start_date,
-					(self.fb_row.frequency_of_depreciation * -1)
-					* self.asset_doc.opening_number_of_booked_depreciations,
-				)
+			prev_depreciation_start_date = add_months(
+				self.fb_row.depreciation_start_date,
+				(self.fb_row.frequency_of_depreciation * -1)
+				* self.asset_doc.opening_number_of_booked_depreciations,
 			)
+			# booked periods are counted as months of use, so keep the month end for existing assets
+			if self.asset_doc.opening_number_of_booked_depreciations:
+				prev_depreciation_start_date = get_last_day(prev_depreciation_start_date)
 			from_date = self.asset_doc.available_for_use_date
 			days = date_diff(prev_depreciation_start_date, from_date) + 1
 			total_days = self.get_total_days(prev_depreciation_start_date)
@@ -226,6 +224,7 @@ class DepreciationScheduleController(StraightLineMethod, WDVMethod):
 					self.asset_doc.opening_number_of_booked_depreciations,
 				)
 			)
+		self.first_period_share = flt(days) / flt(total_days)
 		if days < total_days:
 			self.has_pro_rata = True
 			self.has_wdv_or_dd_non_yearly_pro_rata = True
@@ -239,11 +238,7 @@ class DepreciationScheduleController(StraightLineMethod, WDVMethod):
 		then from date should be 01-04-2024
 		"""
 		if self.asset_doc.opening_number_of_booked_depreciations > 0:
-			from_date = add_days(
-				add_months(self.fb_row.depreciation_start_date, (self.fb_row.frequency_of_depreciation * -1)),
-				1,
-			)
-			return from_date
+			return add_days(self.get_next_schedule_date(-1), 1)
 		else:
 			return self.asset_doc.available_for_use_date
 
@@ -307,11 +302,7 @@ class DepreciationScheduleController(StraightLineMethod, WDVMethod):
 		if self.first_non_depreciated_row_idx > 0:
 			last_depr_date = self.depreciation_schedule[self.first_non_depreciated_row_idx - 1].schedule_date
 		elif self.asset_doc.opening_number_of_booked_depreciations > 0:
-			last_depr_date = add_months(
-				self.fb_row.depreciation_start_date, -1 * self.fb_row.frequency_of_depreciation
-			)
-			if self.has_complete_opening_periods() and self.should_get_last_day:
-				last_depr_date = get_last_day(last_depr_date)
+			last_depr_date = self.get_next_schedule_date(-1)
 		return last_depr_date
 
 	def get_booked_depr_for_months_count(self, last_depr_date):
@@ -323,11 +314,9 @@ class DepreciationScheduleController(StraightLineMethod, WDVMethod):
 
 		depr_booked_for_months = 0
 		if last_depr_date:
-			asset_used_for_months = self.fb_row.frequency_of_depreciation * (
-				1 + self.asset_doc.opening_number_of_booked_depreciations
-			)
 			computed_available_for_use_date = add_days(
-				add_months(self.fb_row.depreciation_start_date, -1 * asset_used_for_months), 1
+				self.get_next_schedule_date(-cint(self.asset_doc.opening_number_of_booked_depreciations) - 1),
+				1,
 			)
 			if getdate(computed_available_for_use_date) < getdate(self.asset_doc.available_for_use_date):
 				computed_available_for_use_date = self.asset_doc.available_for_use_date
@@ -362,21 +351,20 @@ class DepreciationScheduleController(StraightLineMethod, WDVMethod):
 		else:
 			self.total_pending_years = self.pending_months / 12
 
-	def has_fiscal_year_changed(self, row_idx):
-		self.fiscal_year_changed = False
+	def set_yearly_opening_wdv(self, row_idx):
+		fy_start_date = self.get_fiscal_year(self.get_next_schedule_date(row_idx))[0]
+		if fy_start_date == self.current_fiscal_year_start_date:
+			return
 
-		schedule_date = get_last_day(
-			add_months(
-				self.fb_row.depreciation_start_date, row_idx * cint(self.fb_row.frequency_of_depreciation)
-			)
+		self.current_fiscal_year_start_date = fy_start_date
+		self.yearly_opening_wdv = self.get_fiscal_year_opening_value(fy_start_date)
+
+	def get_fiscal_year_opening_value(self, fy_start_date):
+		# a reschedule can start mid-year: add back what is already booked since the year start
+		booked_rows = get_rows_booked_since(self.schedules_before_clearing, fy_start_date)
+		return flt(self.pending_depreciation_amount) + sum(
+			flt(row.depreciation_amount) for row in booked_rows
 		)
-
-		if not self.current_fiscal_year_end_date:
-			self.current_fiscal_year_end_date = self.get_fiscal_year(self.fb_row.depreciation_start_date)[1]
-			self.fiscal_year_changed = True
-		elif getdate(schedule_date) > getdate(self.current_fiscal_year_end_date):
-			self.current_fiscal_year_end_date = add_years(self.current_fiscal_year_end_date, 1)
-			self.fiscal_year_changed = True
 
 	def get_prev_depreciation_amount(self, row_idx):
 		if row_idx > 1:
@@ -400,8 +388,6 @@ class DepreciationScheduleController(StraightLineMethod, WDVMethod):
 			from_date = add_days(self.depreciation_schedule[-1].schedule_date, 1)
 		else:
 			from_date = self._get_modified_available_for_use_date_for_existing_assets()
-			if is_last_day_of_the_month(getdate(self.asset_doc.available_for_use_date)):
-				from_date = get_last_day(from_date)
 
 		remaining_depreciation = self.pending_depreciation_amount - flt(
 			self.fb_row.expected_value_after_useful_life
@@ -504,11 +490,7 @@ class DepreciationScheduleController(StraightLineMethod, WDVMethod):
 	def add_depr_schedule_row(self, row_idx):
 		shift = None
 		if self.shift_based:
-			shift = (
-				self.schedules_before_clearing[row_idx].shift
-				if (self.schedules_before_clearing and len(self.schedules_before_clearing) > row_idx)
-				else get_default_shift_name()
-			)
+			shift = self.get_row_shift(row_idx) or get_default_shift_name()
 
 		self.append(
 			"depreciation_schedule",
@@ -518,6 +500,16 @@ class DepreciationScheduleController(StraightLineMethod, WDVMethod):
 				"shift": shift,
 			},
 		)
+
+	def get_row_shift(self, row_idx):
+		rows = self.schedules_before_clearing
+		shift = rows[row_idx].shift if row_idx < len(rows) else None
+
+		# a shift allocation on a submitted asset drops rows to end the schedule early
+		if not shift and self.asset_doc.docstatus == 0:
+			return get_default_shift_name()
+
+		return shift
 
 	def set_accumulated_depreciation(self):
 		accumulated_depreciation = flt(self.opening_accumulated_depreciation)
@@ -546,23 +538,28 @@ class DepreciationScheduleController(StraightLineMethod, WDVMethod):
 		return date_diff(fy_end_date, fy_start_date) + 1
 
 	def get_fiscal_year(self, date):
-		fy = get_fiscal_year(date, company=self.asset_doc.company, as_dict=True, raise_on_missing=False)
-		if fy:
-			fy_start_date = fy.year_start_date
-			fy_end_date = fy.year_end_date
-		else:
-			current_fy = get_fiscal_year(nowdate(), company=self.asset_doc.company, as_dict=True)
-			# get fiscal year start date of the year in which the schedule date falls
-			months = month_diff(date, current_fy.year_start_date)
-			if months % 12:
-				years = months // 12
-			else:
-				years = months // 12 - 1
+		return get_fiscal_year_dates(date, self.asset_doc.company)
 
-			fy_start_date = add_years(current_fy.year_start_date, years)
-			fy_end_date = add_days(add_years(fy_start_date, 1), -1)
 
-		return fy_start_date, fy_end_date
+def get_fiscal_year_dates(date, company):
+	fy = get_fiscal_year(date, company=company, as_dict=True, raise_on_missing=False)
+	if fy:
+		return fy.year_start_date, fy.year_end_date
+
+	current_fy = get_fiscal_year(nowdate(), company=company, as_dict=True)
+	# get fiscal year start date of the year in which the schedule date falls
+	months = month_diff(date, current_fy.year_start_date)
+	if months % 12:
+		years = months // 12
+	else:
+		years = months // 12 - 1
+
+	fy_start_date = add_years(current_fy.year_start_date, years)
+	return fy_start_date, add_days(add_years(fy_start_date, 1), -1)
+
+
+def get_rows_booked_since(rows, date) -> list:
+	return [row for row in rows if row.journal_entry and getdate(row.schedule_date) >= getdate(date)]
 
 
 def get_default_shift_name() -> str:

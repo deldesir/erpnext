@@ -92,6 +92,9 @@ page_js = {"print": "public/js/print.js"}
 
 extend_doctype_class = {"Address": "erpnext.accounts.custom.address.ERPNextAddress"}
 
+# deny Website Users on whitelisted methods without `allow_website_user` or `allow_guest`
+enforce_website_user_check = True
+
 override_whitelisted_methods = {
 	"frappe.www.contact.send_message": "erpnext.templates.utils.send_message",
 	"erpnext.accounts.doctype.accounting_dimension.accounting_dimension.get_dimensions": "erpnext.accounts.doctype.accounting_dimension.accounting_dimension.get_dimensions_for_user",
@@ -128,6 +131,12 @@ filters_config = "erpnext.startup.filters.get_filters_config"
 additional_print_settings = "erpnext.controllers.print_settings.get_print_settings"
 
 on_session_creation = "erpnext.portal.utils.create_customer_or_supplier"
+
+# the Studio supplier portal reads these before its first render
+studio_app_boot = {"supplier-portal": "erpnext.portal.supplier_portal.get_portal_boot"}
+
+# suppliers land on the new portal after they log in
+get_website_user_home_page = "erpnext.portal.supplier_portal.get_website_user_home_page"
 
 treeviews = [
 	"Account",
@@ -170,75 +179,6 @@ website_context = {
 
 # nosemgrep
 website_route_rules = [
-	{"from_route": "/orders", "to_route": "Sales Order"},
-	{
-		"from_route": "/orders/<path:name>",
-		"to_route": "order",
-		"defaults": {"doctype": "Sales Order", "parents": [{"label": "Orders", "route": "orders"}]},
-	},
-	{"from_route": "/invoices", "to_route": "Sales Invoice"},
-	{
-		"from_route": "/invoices/<path:name>",
-		"to_route": "order",
-		"defaults": {
-			"doctype": "Sales Invoice",
-			"parents": [{"label": "Invoices", "route": "invoices"}],
-		},
-	},
-	{"from_route": "/supplier-quotations", "to_route": "Supplier Quotation"},
-	{
-		"from_route": "/supplier-quotations/<path:name>",
-		"to_route": "order",
-		"defaults": {
-			"doctype": "Supplier Quotation",
-			"parents": [{"label": "Supplier Quotation", "route": "supplier-quotations"}],
-		},
-	},
-	{"from_route": "/purchase-orders", "to_route": "Purchase Order"},
-	{
-		"from_route": "/purchase-orders/<path:name>",
-		"to_route": "order",
-		"defaults": {
-			"doctype": "Purchase Order",
-			"parents": [{"label": "Purchase Order", "route": "purchase-orders"}],
-		},
-	},
-	{
-		"from_route": "/purchase-orders/<path:name>",
-		"to_route": "order",
-		"defaults": {
-			"doctype": "Purchase Order",
-			"parents": [{"label": "Purchase Order", "route": "purchase-orders"}],
-		},
-	},
-	{"from_route": "/purchase-invoices", "to_route": "Purchase Invoice"},
-	{
-		"from_route": "/purchase-invoices/<path:name>",
-		"to_route": "order",
-		"defaults": {
-			"doctype": "Purchase Invoice",
-			"parents": [{"label": "Purchase Invoice", "route": "purchase-invoices"}],
-		},
-	},
-	{"from_route": "/quotations", "to_route": "Quotation"},
-	{
-		"from_route": "/quotations/<path:name>",
-		"to_route": "order",
-		"defaults": {
-			"doctype": "Quotation",
-			"parents": [{"label": "Quotations", "route": "quotations"}],
-		},
-	},
-	{"from_route": "/shipments", "to_route": "Delivery Note"},
-	{
-		"from_route": "/shipments/<path:name>",
-		"to_route": "order",
-		"defaults": {
-			"doctype": "Delivery Note",
-			"parents": [{"label": "Shipments", "route": "shipments"}],
-		},
-	},
-	{"from_route": "/rfq", "to_route": "Request for Quotation"},
 	{
 		"from_route": "/rfq/<path:name>",
 		"to_route": "rfq",
@@ -247,25 +187,6 @@ website_route_rules = [
 			"parents": [{"label": "Request for Quotation", "route": "rfq"}],
 		},
 	},
-	{"from_route": "/addresses", "to_route": "Address"},
-	{
-		"from_route": "/addresses/<path:name>",
-		"to_route": "addresses",
-		"defaults": {"doctype": "Address", "parents": [{"label": "Addresses", "route": "addresses"}]},
-	},
-	{"from_route": "/boms", "to_route": "BOM"},
-	{"from_route": "/timesheets", "to_route": "Timesheet"},
-	{"from_route": "/material-requests", "to_route": "Material Request"},
-	{
-		"from_route": "/material-requests/<path:name>",
-		"to_route": "material_request_info",
-		"defaults": {
-			"doctype": "Material Request",
-			"parents": [{"label": "Material Request", "route": "material-requests"}],
-		},
-	},
-	{"from_route": "/project", "to_route": "Project"},
-	{"from_route": "/tasks", "to_route": "Task"},
 	{"from_route": "/banking/<path:app_path>", "to_route": "banking"},
 ]
 
@@ -278,74 +199,6 @@ standard_navbar_items = [
 		"condition": "eval: frappe.boot.sysdefaults.demo_company && frappe.boot.sysdefaults.demo_company.length > 0",
 		"icon": "trash",
 	},
-]
-
-standard_portal_menu_items = [
-	{"title": "Projects", "route": "/project", "reference_doctype": "Project", "role": "Customer"},
-	{
-		"title": "Request for Quotations",
-		"route": "/rfq",
-		"reference_doctype": "Request for Quotation",
-		"role": "Supplier",
-	},
-	{
-		"title": "Supplier Quotation",
-		"route": "/supplier-quotations",
-		"reference_doctype": "Supplier Quotation",
-		"role": "Supplier",
-	},
-	{
-		"title": "Purchase Orders",
-		"route": "/purchase-orders",
-		"reference_doctype": "Purchase Order",
-		"role": "Supplier",
-	},
-	{
-		"title": "Purchase Invoices",
-		"route": "/purchase-invoices",
-		"reference_doctype": "Purchase Invoice",
-		"role": "Supplier",
-	},
-	{
-		"title": "Quotations",
-		"route": "/quotations",
-		"reference_doctype": "Quotation",
-		"role": "Customer",
-	},
-	{
-		"title": "Orders",
-		"route": "/orders",
-		"reference_doctype": "Sales Order",
-		"role": "Customer",
-	},
-	{
-		"title": "Invoices",
-		"route": "/invoices",
-		"reference_doctype": "Sales Invoice",
-		"role": "Customer",
-	},
-	{
-		"title": "Shipments",
-		"route": "/shipments",
-		"reference_doctype": "Delivery Note",
-		"role": "Customer",
-	},
-	{"title": "Issues", "route": "/issues", "reference_doctype": "Issue", "role": "Customer"},
-	{"title": "Addresses", "route": "/addresses", "reference_doctype": "Address", "role": "Customer"},
-	{
-		"title": "Timesheets",
-		"route": "/timesheets",
-		"reference_doctype": "Timesheet",
-		"role": "Customer",
-	},
-	{"title": "Newsletter", "route": "/newsletters", "reference_doctype": "Newsletter"},
-	{
-		"title": "Material Request",
-		"route": "/material-requests",
-		"reference_doctype": "Material Request",
-		"role": "Customer",
-	},
-	{"title": "Appointment Booking", "route": "/book_appointment"},
 ]
 
 sounds = [
@@ -443,6 +296,11 @@ doc_events = {
 			"erpnext.stock.doctype.company_restriction.company_restriction.validate_transaction_company",
 		],
 	},
+	"Comment": {
+		"before_save": "erpnext.portal.supplier_portal.protect_supplier_comment",
+		"after_insert": "erpnext.portal.supplier_portal.notify_supplier_of_comment",
+		"on_update": "erpnext.portal.supplier_portal.notify_supplier_of_comment",
+	},
 	tuple(period_closing_doctypes): {
 		"validate": "erpnext.accounts.doctype.accounting_period.accounting_period.validate_accounting_period_on_doc_save",
 	},
@@ -450,7 +308,6 @@ doc_events = {
 		"validate": "erpnext.stock.doctype.company_restriction.company_restriction.validate_allowed_companies",
 	},
 	"User": {
-		"after_insert": "frappe.contacts.doctype.contact.contact.update_contact",
 		"validate": "erpnext.setup.doctype.employee.employee.validate_employee_role",
 		"on_update": [
 			"erpnext.portal.utils.set_default_role",

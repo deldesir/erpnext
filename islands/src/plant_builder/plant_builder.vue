@@ -2,6 +2,7 @@
 import { computed, watchEffect } from "vue";
 import PlantRun from "./views/PlantRun.vue";
 import MachineDesigner from "./views/MachineDesigner.vue";
+import PartDesign from "./views/PartDesign.vue";
 import ProcessDesign from "./views/ProcessDesign.vue";
 import { openList } from "./lib/api";
 
@@ -9,9 +10,10 @@ const props = defineProps({
 	route: { type: Array, default: () => [] },
 	query: { type: Object, default: () => ({}) },
 	design: { type: Object, default: null },
+	host: { type: Object, default: null },
 	readOnly: Boolean,
 });
-const emit = defineEmits(["title", "actions", "change", "update"]);
+const emit = defineEmits(["title", "actions", "change", "outputs"]);
 
 const part = (index) => (props.route[index] ? decodeURIComponent(props.route[index]) : null);
 const machine = computed(() => (props.route[2] === "design" ? part(1) : null));
@@ -37,12 +39,19 @@ function selectNumber(event) {
 		class="flex h-full flex-col bg-surface-base text-ink-gray-9 [&_input[type=number]::-webkit-inner-spin-button]:appearance-none [&_input[type=number]::-webkit-outer-spin-button]:appearance-none [&_input[type=number]]:[appearance:textfield]"
 		@focusin="selectNumber"
 	>
+		<PartDesign
+			v-if="design?.manufacturing_type === 'Discrete'"
+			:design="design"
+			:host="host"
+			:read-only="readOnly"
+			@change="emit('change', $event)"
+		/>
 		<ProcessDesign
-			v-if="design"
+			v-else-if="design"
 			:design="design"
 			:read-only="readOnly"
 			@change="emit('change', $event)"
-			@update="emit('update', $event)"
+			@outputs="emit('outputs', $event)"
 		/>
 		<MachineDesigner v-else-if="machine" :key="machine" :name="machine" v-bind="chrome" />
 		<PlantRun v-else-if="workOrder" :key="workOrder" :work-order="workOrder" v-bind="chrome" />

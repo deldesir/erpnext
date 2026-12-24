@@ -9,11 +9,24 @@ from erpnext.accounts.doctype.account_closing_balance.account_closing_balance im
 	set_amount_in_reporting_currency,
 )
 from erpnext.accounts.doctype.journal_entry.test_journal_entry import make_journal_entry
-from erpnext.accounts.general_ledger import make_round_off_gle
+from erpnext.accounts.doctype.purchase_invoice.test_purchase_invoice import make_purchase_invoice
+from erpnext.accounts.doctype.sales_invoice.test_sales_invoice import create_sales_invoice
+from erpnext.accounts.general_ledger import (
+	get_debit_credit_difference,
+	get_round_off_account_and_cost_center,
+	make_round_off_gle,
+)
 from erpnext.tests.utils import ERPNextTestSuite
 
 
 class TestGLEntry(ERPNextTestSuite):
+	def test_debit_credit_difference_ignores_float_drift(self):
+		gl_map = [
+			frappe._dict(debit=debit, credit=credit)
+			for debit, credit in [(98765432.12345, 0)] * 1000 + [(0, 98765432.12345)] * 1000
+		]
+		self.assertEqual(get_debit_credit_difference(gl_map, 5), (0, 0))
+
 	def test_unregistered_party_type_is_rejected_without_a_party(self):
 		entry = frappe.get_doc(doctype="GL Entry", account="Debtors - _TC", party_type="User", is_cancelled=0)
 		self.assertRaises(frappe.ValidationError, entry.validate_party)
@@ -61,6 +74,23 @@ class TestGLEntry(ERPNextTestSuite):
 		self.assertEqual(len(entries), 2)
 		self.assertEqual(sum(row.debit - row.credit for row in entries), 0)
 		self.assertTrue(all(row.party_type == "User" and row.party == "Administrator" for row in entries))
+
+	def test_round_off_account_is_required(self):
+		set_default_account("_Test Company", ROUND_OFF, None)
+
+		self.assertRaises(
+			frappe.ValidationError,
+			get_round_off_account_and_cost_center,
+			"_Test Company",
+			"Journal Entry",
+			None,
+		)
+
+	def test_invoice_without_round_off_needs_no_round_off_account(self):
+		set_default_account("_Test Company", ROUND_OFF, None)
+
+		create_sales_invoice(rate=100)
+		make_purchase_invoice(rate=100)
 
 	def test_round_off_entry(self):
 		set_default_account("_Test Company", ROUND_OFF, "_Test Write Off - _TC")
